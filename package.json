@@ -1,0 +1,34 @@
+{
+  "name": "expo-supabase-email-confirm",
+  "version": "1.0.1",
+  "description": "Add email confirmation with success screen to Expo + Supabase apps",
+  "main": "index.js",
+  "bin": {
+    "expo-supabase-email-confirm": "./bin/cli.js"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [
+    "expo",
+    "supabase",
+    "email",
+    "confirmation",
+    "auth",
+    "react-native",
+    "deep-link"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "chalk": "^4.1.2",
+    "inquirer": "^8.2.6"
+  },
+  "engines": {
+    "node": ">=14.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": ""
+  }
+}

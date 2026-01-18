@@ -1,0 +1,447 @@
+// app/auth/confirm.tsx
+// Deep link handler for email confirmation
+// Handles: {{SCHEME}}://auth/confirm
+
+import { useEffect, useState, useRef } from 'react';
+import { View, Text, StyleSheet, ActivityIndicator, Pressable } from 'react-native';
+import { useRouter, useLocalSearchParams } from 'expo-router';
+import * as Linking from 'expo-linking';
+import { getPendingAuthUrl } from '{{UTILS_PATH}}/pendingAuthUrl';
+
+type VerificationState = 'verifying' | 'success' | 'error' | 'already_confirmed';
+
+// Configuration
+const CONFIG = {
+  supabaseUrl: process.env.EXPO_PUBLIC_SUPABASE_URL!,
+  supabaseAnonKey: process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY!,
+  minDisplayTimeMs: {{DISPLAY_DURATION}},
+  maxWaitMs: 10000,
+  checkIntervalMs: 200,
+};
+
+/**
+ * Parse URL fragments (after #) which is where Supabase puts tokens
+ */
+function parseUrlFragments(url: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  const hashIndex = url.indexOf('#');
+  if (hashIndex === -1) return result;
+
+  const fragment = url.substring(hashIndex + 1);
+  const pairs = fragment.split('&');
+  for (const pair of pairs) {
+    const [key, value] = pair.split('=');
+    if (key && value) {
+      result[decodeURIComponent(key)] = decodeURIComponent(value);
+    }
+  }
+  return result;
+}
+
+/**
+ * Exchange PKCE authorization code for session tokens using fetch
+ * This bypasses the Supabase client for more control
+ */
+async function exchangeCodeForSession(code: string): Promise<{
+  access_token: string;
+  refresh_token: string;
+  user: { id: string; email?: string };
+} | null> {
+  try {
+    const response = await fetch(`${CONFIG.supabaseUrl}/auth/v1/token?grant_type=pkce`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'apikey': CONFIG.supabaseAnonKey,
+      },
+      body: JSON.stringify({ auth_code: code }),
+    });
+
+    if (!response.ok) {
+      const error = await response.json();
+      console.error('[AUTH:confirm] PKCE exchange failed:', error);
+      return null;
+    }
+
+    return await response.json();
+  } catch (err) {
+    console.error('[AUTH:confirm] PKCE exchange error:', err);
+    return null;
+  }
+}
+
+/**
+ * Verify OTP token hash using fetch
+ */
+async function verifyOtpToken(
+  tokenHash: string,
+  type: string
+): Promise<{
+  access_token: string;
+  refresh_token: string;
+  user: { id: string; email?: string };
+} | null> {
+  try {
+    const response = await fetch(`${CONFIG.supabaseUrl}/auth/v1/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'apikey': CONFIG.supabaseAnonKey,
+      },
+      body: JSON.stringify({
+        token_hash: tokenHash,
+        type: type,
+      }),
+    });
+
+    if (!response.ok) {
+      const error = await response.json();
+      console.error('[AUTH:confirm] OTP verification failed:', error);
+      return null;
+    }
+
+    return await response.json();
+  } catch (err) {
+    console.error('[AUTH:confirm] OTP verification error:', err);
+    return null;
+  }
+}
+
+/**
+ * Get current session using fetch
+ */
+async function getCurrentSession(): Promise<{
+  access_token: string;
+  refresh_token: string;
+  user: { id: string; email?: string };
+} | null> {
+  // Note: For existing session check, you'll need to integrate with your auth store
+  // This is a placeholder - implement based on your storage solution
+  return null;
+}
+
+/**
+ * Set session in your auth system
+ * Implement this based on your auth store (Zustand, Redux, AsyncStorage, etc.)
+ */
+async function setSession(accessToken: string, refreshToken: string): Promise<boolean> {
+  // TODO: Implement based on your auth solution
+  // Example for Supabase client:
+  // const { error } = await supabase.auth.setSession({ access_token: accessToken, refresh_token: refreshToken });
+  // return !error;
+
+  console.log('[AUTH:confirm] TODO: Implement setSession with your auth store');
+  return true;
+}
+
+/**
+ * Check if auth store has user loaded
+ * Implement this based on your auth store
+ */
+function isAuthStoreReady(userId: string): boolean {
+  // TODO: Implement based on your auth solution
+  // Example: return useAuthStore.getState().user?.id === userId;
+  return true;
+}
+
+export default function AuthConfirmScreen() {
+  const router = useRouter();
+  const params = useLocalSearchParams();
+  const [state, setState] = useState<VerificationState>('verifying');
+  const [errorMessage, setErrorMessage] = useState<string>('');
+  const hasVerified = useRef(false);
+
+  useEffect(() => {
+    if (hasVerified.current) return;
+    hasVerified.current = true;
+
+    const verifyEmail = async (url?: string | null) => {
+      try {
+        // First, check if a session was already established
+        const existingSession = await getCurrentSession();
+
+        if (existingSession?.user) {
+          console.log('[AUTH:confirm] Session already exists, showing success screen...');
+          setState('success');
+          await showSuccessAndNavigate(existingSession.user.id);
+          return;
+        }
+
+        // Try to get URL from: 1) parameter, 2) pending URL from _layout.tsx, 3) Linking.getInitialURL()
+        const currentUrl = url || getPendingAuthUrl() || (await Linking.getInitialURL());
+        const fragmentParams = currentUrl ? parseUrlFragments(currentUrl) : {};
+
+        console.log('[AUTH:confirm] URL:', currentUrl);
+        console.log('[AUTH:confirm] Fragment params:', Object.keys(fragmentParams));
+
+        // Check for Supabase error params (sent when link is expired/invalid)
+        const error = fragmentParams.error || (params.error as string);
+        const errorCode = fragmentParams.error_code || (params.error_code as string);
+        const errorDescription =
+          fragmentParams.error_description || (params.error_description as string);
+
+        if (error || errorCode) {
+          console.log('[AUTH:confirm] Supabase error:', { error, errorCode, errorDescription });
+
+          if (errorCode === 'otp_expired' || errorDescription?.includes('expired')) {
+            setState('error');
+            setErrorMessage('This verification link has expired. Please request a new one.');
+            return;
+          }
+
+          setState('error');
+          setErrorMessage(
+            errorDescription
+              ? decodeURIComponent(errorDescription.replace(/\+/g, ' '))
+              : 'Verification failed. Please try again.'
+          );
+          return;
+        }
+
+        // Get tokens from fragments (Supabase's default) or query params
+        const accessToken = fragmentParams.access_token || (params.access_token as string);
+        const refreshToken = fragmentParams.refresh_token || (params.refresh_token as string);
+        const tokenHash = fragmentParams.token_hash || (params.token_hash as string);
+        const type = fragmentParams.type || (params.type as string);
+        const code = fragmentParams.code || (params.code as string);
+
+        console.log('[AUTH:confirm] Resolved params:', {
+          hasAccessToken: !!accessToken,
+          hasRefreshToken: !!refreshToken,
+          hasTokenHash: !!tokenHash,
+          hasCode: !!code,
+          type,
+        });
+
+        // PKCE flow: Exchange authorization code for session
+        if (code) {
+          console.log('[AUTH:confirm] Exchanging PKCE code for session...');
+          const data = await exchangeCodeForSession(code);
+
+          if (!data) {
+            setState('error');
+            setErrorMessage('Failed to verify email. Please try again.');
+            return;
+          }
+
+          if (data.user) {
+            await setSession(data.access_token, data.refresh_token);
+            setState('success');
+            await showSuccessAndNavigate(data.user.id);
+            return;
+          }
+        }
+
+        // Implicit flow: If we have session tokens, set session directly
+        if (accessToken && refreshToken) {
+          console.log('[AUTH:confirm] Setting session with tokens...');
+          const success = await setSession(accessToken, refreshToken);
+
+          if (!success) {
+            setState('error');
+            setErrorMessage('Failed to establish session. Please try again.');
+            return;
+          }
+
+          setState('success');
+          // For implicit flow, we don't have user ID from tokens directly
+          // You may need to decode the JWT or wait for auth store
+          await showSuccessAndNavigate(null);
+          return;
+        }
+
+        // OTP verification flow: If we have token_hash
+        if (tokenHash && type) {
+          console.log('[AUTH:confirm] Verifying with token_hash...');
+          const data = await verifyOtpToken(tokenHash, type);
+
+          if (!data) {
+            // Check if it's an "already confirmed" case
+            setState('error');
+            setErrorMessage('Verification failed. The link may have expired.');
+            return;
+          }
+
+          if (data.user) {
+            await setSession(data.access_token, data.refresh_token);
+            setState('success');
+            await showSuccessAndNavigate(data.user.id);
+            return;
+          }
+        }
+
+        // No valid tokens found
+        setState('error');
+        setErrorMessage('Could not verify email. Please try signing in.');
+      } catch (err) {
+        setState('error');
+        setErrorMessage('An unexpected error occurred. Please try again.');
+        console.error('[AUTH:confirm] Error:', err);
+      }
+    };
+
+    /**
+     * Show success screen for minimum display time, then navigate
+     */
+    const showSuccessAndNavigate = async (userId: string | null) => {
+      const displayStartTime = Date.now();
+
+      // Wait for auth store to be ready (or timeout)
+      if (userId) {
+        while (Date.now() - displayStartTime < CONFIG.maxWaitMs) {
+          if (isAuthStoreReady(userId)) {
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, CONFIG.checkIntervalMs));
+        }
+      }
+
+      // Ensure minimum display time has passed
+      const elapsed = Date.now() - displayStartTime;
+      if (elapsed < CONFIG.minDisplayTimeMs) {
+        console.log(`[AUTH:confirm] Waiting ${CONFIG.minDisplayTimeMs - elapsed}ms more to show success screen...`);
+        await new Promise((resolve) => setTimeout(resolve, CONFIG.minDisplayTimeMs - elapsed));
+      }
+
+      console.log(`[AUTH:confirm] Navigating after ${Date.now() - displayStartTime}ms`);
+      // Navigate without triggering skeleton overlay
+      router.replace('/(tabs)');
+    };
+
+    verifyEmail();
+
+    const subscription = Linking.addEventListener('url', (event) => {
+      console.log('[AUTH:confirm] Received URL event:', event.url);
+      if (event.url.includes('auth/confirm') && !hasVerified.current) {
+        hasVerified.current = false;
+        verifyEmail(event.url);
+      }
+    });
+
+    return () => subscription.remove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const renderContent = () => {
+    switch (state) {
+      case 'verifying':
+        return (
+          <View style={styles.softLoading}>
+            <ActivityIndicator size="small" color="{{PRIMARY_COLOR}}" />
+            <Text style={styles.softLoadingText}>{{VERIFYING_TEXT}}</Text>
+          </View>
+        );
+
+      case 'success':
+        return (
+          <>
+            <Text style={styles.successIcon}>✓</Text>
+            <Text style={styles.title}>{{SUCCESS_TITLE}}</Text>
+            <Text style={styles.message}>{{SUCCESS_MESSAGE}}</Text>
+          </>
+        );
+
+      case 'already_confirmed':
+        return (
+          <>
+            <Text style={styles.successIcon}>✓</Text>
+            <Text style={styles.title}>Already confirmed</Text>
+            <Text style={styles.message}>
+              Your email was already verified.{'\n'}Redirecting...
+            </Text>
+          </>
+        );
+
+      case 'error':
+        return (
+          <>
+            <Text style={styles.errorIcon}>✕</Text>
+            <Text style={styles.title}>Verification failed</Text>
+            <Text style={styles.errorMessage}>{errorMessage}</Text>
+            <Text style={styles.helpText}>Please sign in to request a new verification link.</Text>
+            <Pressable style={styles.signInButton} onPress={() => router.replace('/(auth)/sign-in')}>
+              <Text style={styles.signInButtonText}>Go to Sign In</Text>
+            </Pressable>
+          </>
+        );
+    }
+  };
+
+  return (
+    <View style={styles.container}>
+      <View style={styles.content}>{renderContent()}</View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: '{{BACKGROUND_COLOR}}',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  content: {
+    alignItems: 'center',
+    maxWidth: 400,
+  },
+  softLoading: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+  },
+  softLoadingText: {
+    fontSize: 14,
+    color: '#666',
+  },
+  successIcon: {
+    fontSize: 64,
+    color: '{{PRIMARY_COLOR}}',
+    marginBottom: 16,
+  },
+  errorIcon: {
+    fontSize: 64,
+    color: '#D64545',
+    marginBottom: 16,
+  },
+  title: {
+    fontSize: 24,
+    fontWeight: '600',
+    color: '#1a1a1a',
+    marginBottom: 12,
+    textAlign: 'center',
+  },
+  message: {
+    fontSize: 16,
+    color: '#666',
+    textAlign: 'center',
+    lineHeight: 24,
+  },
+  errorMessage: {
+    fontSize: 16,
+    color: '#D64545',
+    textAlign: 'center',
+    lineHeight: 24,
+    marginBottom: 12,
+  },
+  helpText: {
+    fontSize: 14,
+    color: '#666',
+    textAlign: 'center',
+    marginTop: 8,
+  },
+  signInButton: {
+    marginTop: 24,
+    paddingVertical: 12,
+    paddingHorizontal: 24,
+    backgroundColor: '{{PRIMARY_COLOR}}',
+    borderRadius: 8,
+  },
+  signInButtonText: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#FFFFFF',
+    textAlign: 'center',
+  },
+});

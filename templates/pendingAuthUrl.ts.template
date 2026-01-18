@@ -1,0 +1,23 @@
+// Utility for URL handoff between _layout.tsx and auth/confirm screen
+// This allows the confirm screen to handle the deep link URL and show success message
+// before the global auth redirect navigates the user away
+
+let pendingAuthUrl: string | null = null;
+
+/**
+ * Store a URL for the auth confirm screen to process
+ * Called from _layout.tsx when detecting auth/confirm deep link
+ */
+export function setPendingAuthUrl(url: string | null): void {
+  pendingAuthUrl = url;
+}
+
+/**
+ * Get and clear the pending auth URL (one-time use)
+ * Called from auth/confirm screen to process the deep link
+ */
+export function getPendingAuthUrl(): string | null {
+  const url = pendingAuthUrl;
+  pendingAuthUrl = null; // Clear after reading
+  return url;
+}
